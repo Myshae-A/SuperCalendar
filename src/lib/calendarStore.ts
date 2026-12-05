@@ -9,6 +9,7 @@ import {
 import type { User } from "firebase/auth";
 import { db } from "@/lib/firebase";
 import { CellData, UserProfile, YearDocument } from "@/types/calendar";
+import { normalizeCell } from "@/lib/cellClipboard";
 import {
   createBlankYearDocument,
   createSeeded2026YearDocument,
@@ -186,4 +187,21 @@ export async function saveOverflowLabel(
       updatedAt: new Date().toISOString(),
     });
   }
+}
+
+/** Writes many cells of one year document in a single update. `cell: null` clears. */
+export async function saveCellsBatch(
+  uid: string,
+  year: number,
+  edits: { monthIndex: number; slotKey: string; cell: CellData | null }[]
+): Promise<void> {
+  if (edits.length === 0) return;
+  const firestore = getDb();
+  const yearRef = doc(firestore, "users", uid, "years", String(year));
+  const updates: Record<string, unknown> = { updatedAt: new Date().toISOString() };
+  for (const e of edits) {
+    const clean = normalizeCell(e.cell);
+    updates[`months.${e.monthIndex}.cells.${e.slotKey}`] = clean ?? deleteField();
+  }
+  await updateDoc(yearRef, updates);
 }

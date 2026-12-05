@@ -127,3 +127,37 @@ export function buildMonthGrid(
   }
   return weeks;
 }
+
+export interface SlotOwner {
+  year: number;
+  monthIndex: number;
+  /** Day number key ("1".."31") inside the owning month's cells */
+  key: string;
+}
+
+/**
+ * Resolves which month really owns a grid slot. Current-month slots own
+ * themselves; "prev-<d>" / "next-<d>" (the white cells) belong to day <d> of the
+ * previous / next month (crossing the year boundary for Jan / Dec).
+ */
+export function resolveSlotOwner(
+  year: number,
+  monthIndex: number,
+  slotKey: string
+): SlotOwner {
+  if (slotKey.startsWith("prev-")) {
+    return {
+      year: monthIndex === 0 ? year - 1 : year,
+      monthIndex: monthIndex === 0 ? 11 : monthIndex - 1,
+      key: slotKey.slice(5),
+    };
+  }
+  if (slotKey.startsWith("next-")) {
+    return {
+      year: monthIndex === 11 ? year + 1 : year,
+      monthIndex: monthIndex === 11 ? 0 : monthIndex + 1,
+      key: slotKey.slice(5),
+    };
+  }
+  return { year, monthIndex, key: slotKey };
+}
