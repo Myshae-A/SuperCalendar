@@ -938,10 +938,6 @@ export function CalendarWorkspace() {
               handleUpdateCell(activeSheet, slotKey, cell, true)
             }
             onClearCells={handleClearCells}
-            canUndo={historySize.undo > 0}
-            canRedo={historySize.redo > 0}
-            onUndo={() => runHistory("undo")}
-            onRedo={() => runHistory("redo")}
             onUpdateOverflowLabel={(slotKey, label) =>
               handleUpdateOverflowLabel(activeSheet, slotKey, label)
             }
