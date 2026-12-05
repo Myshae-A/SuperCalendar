@@ -15,6 +15,8 @@ import {
   Plus,
   Printer,
   Check,
+  Copy,
+  ClipboardPaste,
 } from "lucide-react";
 import {
   auth,
@@ -25,11 +27,23 @@ import {
   addYearForUser,
   bootstrapUser,
   loadYearDocument,
-  saveMonthCell,
+  saveCellsBatch,
   saveMonthNotes,
   saveOverflowLabel,
 } from "@/lib/calendarStore";
-import { MONTH_NAMES } from "@/lib/calendarMath";
+import { MONTH_NAMES, resolveSlotOwner } from "@/lib/calendarMath";
+import {
+  CellEdit,
+  MonthClipboard,
+  RangeClipboard,
+  applyEditsToYear,
+  captureMonth,
+  matrixSignature,
+  normalizeCell,
+  planAdjacentMigration,
+  planMonthPaste,
+  planRangePaste,
+} from "@/lib/cellClipboard";
 import {
   createBlankMonthData,
   createBlankYearDocument,
@@ -65,6 +79,17 @@ export function CalendarWorkspace() {
   const [selectedCell, setSelectedCell] = useState<SelectedCellInfo | null>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [isAddYearOpen, setIsAddYearOpen] = useState(false);
+  const [monthClip, setMonthClip] = useState<MonthClipboard | null>(null);
+  const [rangeClip, setRangeClip] = useState<RangeClipboard | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const migratedRef = useRef<Set<string>>(new Set());
+
+  const showToast = (message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 1600);
+  };
 
   // Debounced Firestore write timers keyed by unique operation key
   const pendingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
@@ -149,6 +174,7 @@ export function CalendarWorkspace() {
       ? createSeeded2026YearDocument()
       : createBlankYearDocument(initialYear);
 
+    migratedRef.current.clear();
     setPreviewEmail(normalized);
     setProfile({
       email: normalized,
@@ -165,6 +191,9 @@ export function CalendarWorkspace() {
   const handleSignOut = async () => {
     clearAllPendingTimers();
     setSelectedCell(null);
+    migratedRef.current.clear();
+    setMonthClip(null);
+    setRangeClip(null);
     if (previewEmail) {
       setPreviewEmail(null);
       setProfile(null);
@@ -243,36 +272,116 @@ export function CalendarWorkspace() {
     pendingTimersRef.current.set(key, timer);
   };
 
+  /**
+   * Applies cell edits to the cache and saves them. Edits may target other
+   * months (white cells) or the adjacent years; years that are not part of this
+   * user's calendar are ignored.
+   */
+  const applyCellEdits = (edits: CellEdit[], debounceKey: string) => {
+    const knownYears = new Set([activeYear, ...(profile?.years ?? [])]);
+    const usable = edits.filter((e) => knownYears.has(e.year));
+    if (usable.length === 0) return;
+
+    setYearsCache((prev) => {
+      const next = { ...prev };
+      const years = new Set(usable.map((e) => e.year));
+      years.forEach((y) => {
+        const base =
+          next[y] ?? (y === activeYear ? createBlankYearDocument(y) : null);
+        if (base) next[y] = applyEditsToYear(base, usable);
+      });
+      return next;
+    });
+
+    const byYear = new Map<number, CellEdit[]>();
+    usable.forEach((e) => byYear.set(e.year, [...(byYear.get(e.year) || []), e]));
+    byYear.forEach((yearEdits, y) => {
+      scheduleCloudWrite(`cells:${y}:${debounceKey}`, () =>
+        saveCellsBatch(
+          firebaseUser!.uid,
+          y,
+          yearEdits.map((e) => ({
+            monthIndex: e.monthIndex,
+            slotKey: e.key,
+            cell: e.cell,
+          }))
+        )
+      );
+    });
+  };
+
+  /** Content of a slot; white cells show their real month's cell. */
+  const getEffectiveCell = (
+    year: number,
+    monthIndex: number,
+    slotKey: string
+  ): CellData => {
+    const owner = resolveSlotOwner(year, monthIndex, slotKey);
+    const own =
+      yearsCache[owner.year]?.months?.[String(owner.monthIndex)]?.cells?.[owner.key];
+    if (own) return own;
+    if (slotKey !== owner.key) {
+      // Legacy value not yet migrated (e.g. neighbour is in an unloaded year)
+      const legacy = yearsCache[year]?.months?.[String(monthIndex)]?.cells?.[slotKey];
+      if (legacy) return legacy;
+    }
+    return { text: "" };
+  };
+
+  // Move legacy white-cell data into the month it really belongs to (once per year doc)
+  useEffect(() => {
+    const who = firebaseUser?.uid ?? previewEmail ?? "";
+    Object.entries(yearsCache).forEach(([yStr, yr]) => {
+      const marker = `${who}:${yStr}`;
+      if (migratedRef.current.has(marker)) return;
+      migratedRef.current.add(marker);
+      const edits = planAdjacentMigration(yr);
+      if (edits.length === 0) return;
+      const y = Number(yStr);
+      setYearsCache((prev) =>
+        prev[y] ? { ...prev, [y]: applyEditsToYear(prev[y], edits) } : prev
+      );
+      scheduleCloudWrite(`migrate:${y}`, () =>
+        saveCellsBatch(
+          firebaseUser!.uid,
+          y,
+          edits.map((e) => ({ monthIndex: e.monthIndex, slotKey: e.key, cell: e.cell }))
+        )
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [yearsCache, firebaseUser, previewEmail]);
+
+  // Load neighbouring years so January/December white cells stay in sync
+  useEffect(() => {
+    if (!firebaseUser || !profile) return;
+    [activeYear - 1, activeYear + 1].forEach(async (y) => {
+      if (!profile.years.includes(y) || yearsCache[y]) return;
+      try {
+        const docData = await loadYearDocument(firebaseUser.uid, y, firebaseUser.email);
+        setYearsCache((prev) => (prev[y] ? prev : { ...prev, [y]: docData }));
+      } catch {
+        /* non-critical */
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeYear, profile, firebaseUser]);
+
   const handleUpdateCell = (
     monthIndex: number,
     slotKey: string,
     cell: CellData
   ) => {
-    const yearForWrite = activeYear;
-    setYearsCache((prev) => {
-      const yr = prev[yearForWrite] || createBlankYearDocument(yearForWrite);
-      const mKey = String(monthIndex);
-      const existingMonth = yr.months[mKey] || createBlankMonthData();
-      const nextCells = { ...existingMonth.cells };
-      if (!cell.text && (!cell.color || cell.color === "black")) {
-        delete nextCells[slotKey];
-      } else {
-        nextCells[slotKey] = cell;
-      }
-      return {
-        ...prev,
-        [yearForWrite]: {
-          ...yr,
-          months: {
-            ...yr.months,
-            [mKey]: {
-              ...existingMonth,
-              cells: nextCells,
-            },
-          },
-        },
-      };
-    });
+    const owner = resolveSlotOwner(activeYear, monthIndex, slotKey);
+    const edits: CellEdit[] = [{ ...owner, cell: normalizeCell(cell) }];
+    // Drop any stale copy stored under the white-cell key itself
+    if (slotKey !== owner.key) {
+      edits.push({ year: activeYear, monthIndex, key: slotKey, cell: null });
+    }
+    // Keep the colour even for an empty cell so the toolbar reflects the choice
+    if (!edits[0].cell && cell.color === "red") edits[0].cell = { text: "", color: "red" };
+
+    applyCellEdits(edits, `${owner.monthIndex}:${owner.key}`);
 
     if (
       selectedCell &&
@@ -284,29 +393,51 @@ export function CalendarWorkspace() {
         color: cell.color === "red" ? "red" : "black",
       });
     }
-
-    scheduleCloudWrite(`cell:${yearForWrite}:${monthIndex}:${slotKey}`, () =>
-      saveMonthCell(
-        firebaseUser!.uid,
-        yearForWrite,
-        monthIndex,
-        slotKey,
-        cell
-      )
-    );
   };
 
   const handleToggleSelectedColor = (color: TextColor) => {
     if (!selectedCell) return;
     const { monthIndex, slotKey } = selectedCell;
-    const currentMonth =
-      yearsCache[activeYear]?.months?.[String(monthIndex)] ||
-      createBlankMonthData();
-    const existingCell = currentMonth.cells?.[slotKey] || { text: "" };
+    const existingCell = getEffectiveCell(activeYear, monthIndex, slotKey);
     handleUpdateCell(monthIndex, slotKey, {
       text: existingCell.text || "",
       color,
     });
+  };
+
+  // ---- Copy / paste ----
+  const handleCopyMonth = () => {
+    if (activeSheet === "year") return;
+    const month = activeSheet;
+    setMonthClip(
+      captureMonth(activeYear, month, (k) => getEffectiveCell(activeYear, month, k))
+    );
+    showToast(`${MONTH_NAMES[month]} ${activeYear} copied`);
+  };
+
+  const handlePasteMonth = () => {
+    if (activeSheet === "year" || !monthClip) return;
+    applyCellEdits(
+      planMonthPaste(activeYear, activeSheet, monthClip),
+      `paste:${Date.now()}`
+    );
+    showToast(`Pasted into ${MONTH_NAMES[activeSheet]} ${activeYear}`);
+  };
+
+  const handleCopyRange = (matrix: (CellData | null)[][]): string => {
+    const signature = matrixSignature(matrix);
+    setRangeClip({ matrix, signature });
+    showToast("Cells copied");
+    return signature;
+  };
+
+  const handlePasteRange = (anchorWeek: number, anchorDow: number) => {
+    if (activeSheet === "year" || !rangeClip) return;
+    applyCellEdits(
+      planRangePaste(activeYear, activeSheet, anchorWeek, anchorDow, rangeClip.matrix),
+      `paste:${Date.now()}`
+    );
+    showToast("Cells pasted");
   };
 
   const handleUpdateOverflowLabel = (
@@ -532,8 +663,8 @@ export function CalendarWorkspace() {
         </div>
 
         {/* Row 2: Compact Sheets Formatting Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[#edf2fa] border-t border-gray-200 text-[12px] text-gray-700">
-          <div className="flex items-center gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 sm:px-4 py-1.5 bg-[#edf2fa] border-t border-gray-200 text-[12px] text-gray-700">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-semibold text-gray-800">
               {activeSheet === "year"
                 ? `Year Overview (${activeYear})`
@@ -586,10 +717,40 @@ export function CalendarWorkspace() {
             )}
           </div>
 
-          <div className="text-[11.5px] text-gray-500 hidden md:block">
+          <div className="flex items-center justify-center gap-1.5">
+            {activeSheet !== "year" && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyMonth}
+                  title="Copy every cell of this month (keeps weekday positions, not day numbers)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy month
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePasteMonth}
+                  disabled={!monthClip}
+                  title={
+                    monthClip
+                      ? "Paste the copied month's cells into this month"
+                      : "Copy a month first"
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  Paste month
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="text-[11.5px] text-gray-500 hidden md:block text-right">
             {activeSheet === "year"
               ? "Click any month to jump directly to its sheet"
-              : "Changes auto-save • Ctrl+P to print"}
+              : "Drag across cells to select • Changes auto-save"}
           </div>
         </div>
       </header>
@@ -612,12 +773,17 @@ export function CalendarWorkspace() {
           />
         ) : (
           <MonthView
+            key={`${activeYear}-${activeSheet}`}
             year={activeYear}
             monthIndex={activeSheet}
             monthData={
               activeYearDoc.months?.[String(activeSheet)] ||
               createBlankMonthData()
             }
+            getCell={(slotKey) => getEffectiveCell(activeYear, activeSheet, slotKey)}
+            rangeSignature={rangeClip?.signature ?? null}
+            onCopyRange={handleCopyRange}
+            onPasteRange={handlePasteRange}
             selectedCell={selectedCell}
             onSelectCell={setSelectedCell}
             onUpdateCell={(slotKey, cell) =>
@@ -671,6 +837,18 @@ export function CalendarWorkspace() {
           })}
         </div>
       </footer>
+
+      {toast && (
+        <div
+          role="status"
+          className="no-print fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+        >
+          <div className="flex items-center gap-2 rounded-xl bg-gray-900/90 px-5 py-3 text-[14px] font-medium text-white shadow-xl">
+            <Check className="w-4 h-4 text-[#34d399]" />
+            {toast}
+          </div>
+        </div>
+      )}
 
       <AddYearModal
         isOpen={isAddYearOpen}

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { ClipboardPaste, Copy } from "lucide-react";
 import {
   DEFAULT_MONTH_NOTE,
   MONTH_NAMES_UPPER,
@@ -8,6 +9,7 @@ import {
   buildMonthGrid,
 } from "@/lib/calendarMath";
 import { CellData, MonthData, TextColor } from "@/types/calendar";
+import { normalizeCell, sameClipboardText } from "@/lib/cellClipboard";
 
 export interface SelectedCellInfo {
   monthIndex: number;
@@ -20,6 +22,13 @@ interface MonthViewProps {
   year: number;
   monthIndex: number;
   monthData: MonthData;
+  /** Effective content of a slot (white cells resolve to their real month) */
+  getCell: (slotKey: string) => CellData;
+  /** Text signature of the current drag-copy clipboard, if any */
+  rangeSignature: string | null;
+  /** Called with the copied block; returns the text to put on the system clipboard */
+  onCopyRange: (matrix: (CellData | null)[][]) => string;
+  onPasteRange: (anchorWeek: number, anchorDow: number) => void;
   selectedCell: SelectedCellInfo | null;
   onSelectCell: (info: SelectedCellInfo | null) => void;
   onUpdateCell: (slotKey: string, cell: CellData) => void;
@@ -33,6 +42,15 @@ interface AutoTextareaProps {
   onChange: (val: string) => void;
   onFocus: () => void;
   ariaLabel: string;
+  week: number;
+  dow: number;
+}
+
+interface CellRange {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
 }
 
 function AutoTextarea({
@@ -41,6 +59,8 @@ function AutoTextarea({
   onChange,
   onFocus,
   ariaLabel,
+  week,
+  dow,
 }: AutoTextareaProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -56,6 +76,8 @@ function AutoTextarea({
       ref={ref}
       value={value}
       aria-label={ariaLabel}
+      data-week={week}
+      data-dow={dow}
       onFocus={onFocus}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
@@ -75,6 +97,10 @@ export function MonthView({
   year,
   monthIndex,
   monthData,
+  getCell,
+  rangeSignature,
+  onCopyRange,
+  onPasteRange,
   selectedCell,
   onSelectCell,
   onUpdateCell,
@@ -84,6 +110,155 @@ export function MonthView({
   const weeks = buildMonthGrid(year, monthIndex);
   const monthTitle = `${MONTH_NAMES_UPPER[monthIndex]} ${year}`;
   const notesValue = monthData.notes ?? DEFAULT_MONTH_NOTE;
+
+  // ---- Drag-select / copy / paste of day cells ----
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState<CellRange | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [popup, setPopup] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{ r: number; c: number; active: boolean } | null>(null);
+
+  const latest = useRef({ range, rangeSignature, weeks, getCell, onCopyRange, onPasteRange });
+  useEffect(() => {
+    latest.current = { range, rangeSignature, weeks, getCell, onCopyRange, onPasteRange };
+  });
+
+  const buildMatrix = (rg: CellRange) => {
+    const { weeks: wk, getCell: get } = latest.current;
+    const matrix: (CellData | null)[][] = [];
+    for (let r = rg.r1; r <= rg.r2; r++) {
+      const row: (CellData | null)[] = [];
+      for (let c = rg.c1; c <= rg.c2; c++) {
+        row.push(normalizeCell(get(wk[r][c].slotKey)));
+      }
+      matrix.push(row);
+    }
+    return matrix;
+  };
+
+  const copyRangeToClipboards = (rg: CellRange): string => {
+    const signature = latest.current.onCopyRange(buildMatrix(rg));
+    return signature;
+  };
+
+  const focusedCellPos = () => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || !gridRef.current?.contains(el) || el.dataset.week === undefined) return null;
+    return { r: Number(el.dataset.week), c: Number(el.dataset.dow), el };
+  };
+
+  useEffect(() => {
+    const onMouseUp = (e: MouseEvent) => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDragging(false);
+      if (d?.active) setPopup({ x: e.clientX, y: e.clientY });
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.("[data-cell-popup]")) return;
+      setRange(null);
+      setPopup(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRange(null);
+        setPopup(null);
+      }
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      const { range: rg } = latest.current;
+      let target: CellRange | null = rg;
+      if (!target) {
+        // Single focused cell with no text selected: copy the whole cell
+        const f = focusedCellPos();
+        const ta = f?.el as HTMLTextAreaElement | undefined;
+        if (f && ta && ta.selectionStart === ta.selectionEnd) {
+          target = { r1: f.r, c1: f.c, r2: f.r, c2: f.c };
+        }
+      }
+      if (!target) return;
+      const signature = copyRangeToClipboards(target);
+      e.clipboardData?.setData("text/plain", signature);
+      e.preventDefault();
+      setPopup(null);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const { range: rg, rangeSignature: sig } = latest.current;
+      if (!sig) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!sameClipboardText(text, sig)) return; // ordinary text paste: leave alone
+      let anchor: { r: number; c: number } | null = null;
+      if (rg) anchor = { r: rg.r1, c: rg.c1 };
+      else {
+        const f = focusedCellPos();
+        if (f) anchor = { r: f.r, c: f.c };
+      }
+      if (!anchor) return;
+      e.preventDefault();
+      latest.current.onPasteRange(anchor.r, anchor.c);
+      setPopup(null);
+    };
+    window.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("copy", onCopy);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("copy", onCopy);
+      document.removeEventListener("paste", onPaste);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleCellMouseDown = (e: React.MouseEvent, r: number, c: number) => {
+    if (e.button !== 0) return;
+    dragRef.current = { r, c, active: false };
+  };
+
+  const handleCellMouseEnter = (e: React.MouseEvent, r: number, c: number) => {
+    const d = dragRef.current;
+    if (!d || !(e.buttons & 1)) return;
+    if (!d.active) {
+      if (d.r === r && d.c === c) return;
+      d.active = true;
+      setDragging(true);
+      const ae = document.activeElement as HTMLTextAreaElement | null;
+      if (ae && ae.tagName === "TEXTAREA") {
+        ae.setSelectionRange(ae.selectionEnd, ae.selectionEnd);
+        ae.blur();
+      }
+      window.getSelection()?.removeAllRanges();
+    }
+    setRange({
+      r1: Math.min(d.r, r),
+      c1: Math.min(d.c, c),
+      r2: Math.max(d.r, r),
+      c2: Math.max(d.c, c),
+    });
+  };
+
+  const popupCopy = async () => {
+    if (!range) return;
+    const signature = copyRangeToClipboards(range);
+    try {
+      await navigator.clipboard?.writeText(signature);
+    } catch {
+      /* system clipboard unavailable; in-app paste buttons still work */
+    }
+    setPopup(null);
+  };
+
+  const popupPaste = () => {
+    if (!range) return;
+    latest.current.onPasteRange(range.r1, range.c1);
+    setPopup(null);
+  };
+
+  const isMac =
+    typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
   return (
     <div className="print-month-canvas w-full max-w-[1200px] mx-auto bg-[#F3F3F3] text-[#000000] shadow-md font-[Arial,Helvetica,sans-serif] px-5 sm:px-9 py-4 sm:py-5 overflow-x-auto">
@@ -103,7 +278,7 @@ export function MonthView({
         </div>
 
         {/* Calendar Week Rows */}
-        <div>
+        <div ref={gridRef} className={dragging ? "select-none" : ""}>
           {weeks.map((week, wIdx) => {
             const isLastWeek = wIdx === weeks.length - 1;
             return (
@@ -158,10 +333,13 @@ export function MonthView({
                   {week.map((slot, colIdx) => {
                     const isSun = colIdx === 0;
                     const isSat = colIdx === 6;
-                    const cell: CellData = monthData.cells?.[slot.slotKey] || {
-                      text: "",
-                      color: "black",
-                    };
+                    const cell: CellData = getCell(slot.slotKey);
+                    const inRange =
+                      !!range &&
+                      wIdx >= range.r1 &&
+                      wIdx <= range.r2 &&
+                      colIdx >= range.c1 &&
+                      colIdx <= range.c2;
                     const cellColor: TextColor = cell.color === "red" ? "red" : "black";
                     const isSelected =
                       selectedCell?.monthIndex === monthIndex &&
@@ -174,14 +352,20 @@ export function MonthView({
                     return (
                       <div
                         key={slot.slotKey}
+                        onMouseDown={(e) => handleCellMouseDown(e, wIdx, colIdx)}
+                        onMouseEnter={(e) => handleCellMouseEnter(e, wIdx, colIdx)}
                         className={`min-h-[100px] ${
+                          inRange
+                            ? "bg-[#1a73e8]/15 ring-2 ring-inset ring-[#1a73e8] print:ring-0 print:bg-transparent"
+                            : ""
+                        } ${
                           isSun ? "border-l border-black" : ""
                         } ${
                           isSat
                             ? "border-r border-black"
                             : "border-r border-black/10 print:border-r-0"
                         } ${
-                          isSelected
+                          isSelected && !range
                             ? "ring-2 ring-inset ring-[#1a73e8] bg-white/40 print:ring-0 print:bg-transparent"
                             : ""
                         }`}
@@ -190,6 +374,8 @@ export function MonthView({
                           value={cell.text || ""}
                           color={cellColor}
                           ariaLabel={`Events for ${labelDate}, ${year}`}
+                          week={wIdx}
+                          dow={colIdx}
                           onFocus={() =>
                             onSelectCell({
                               monthIndex,
@@ -225,6 +411,37 @@ export function MonthView({
           />
         </div>
       </div>
+
+      {popup && range && (
+        <div
+          data-cell-popup
+          className="no-print fixed z-50 flex items-center gap-1 rounded-lg border border-gray-300 bg-white p-1 shadow-lg text-[12.5px]"
+          style={{
+            left: Math.min(popup.x + 10, window.innerWidth - 200),
+            top: Math.min(popup.y + 10, window.innerHeight - 50),
+          }}
+        >
+          <button
+            type="button"
+            onClick={popupCopy}
+            className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium text-gray-800 hover:bg-gray-100 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copy
+            <span className="text-[11px] text-gray-400">{isMac ? "⌘C" : "Ctrl+C"}</span>
+          </button>
+          {rangeSignature && (
+            <button
+              type="button"
+              onClick={popupPaste}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium text-gray-800 hover:bg-gray-100 cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Paste here
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
