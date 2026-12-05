@@ -17,6 +17,8 @@ import {
   Check,
   Copy,
   ClipboardPaste,
+  Undo2,
+  Redo2,
 } from "lucide-react";
 import {
   auth,
@@ -94,6 +96,12 @@ export function CalendarWorkspace() {
   const migratedRef = useRef<Set<string>>(new Set());
   const undoStackRef = useRef<HistoryEntry[]>([]);
   const redoStackRef = useRef<HistoryEntry[]>([]);
+  const [historySize, setHistorySize] = useState({ undo: 0, redo: 0 });
+  const syncHistorySize = () =>
+    setHistorySize({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
 
   const showToast = (message: string) => {
     setToast(message);
@@ -187,6 +195,7 @@ export function CalendarWorkspace() {
     migratedRef.current.clear();
     undoStackRef.current = [];
     redoStackRef.current = [];
+    setHistorySize({ undo: 0, redo: 0 });
     setPreviewEmail(normalized);
     setProfile({
       email: normalized,
@@ -206,6 +215,7 @@ export function CalendarWorkspace() {
     migratedRef.current.clear();
     undoStackRef.current = [];
     redoStackRef.current = [];
+    setHistorySize({ undo: 0, redo: 0 });
     setMonthClip(null);
     setRangeClip(null);
     if (previewEmail) {
@@ -331,6 +341,7 @@ export function CalendarWorkspace() {
           if (stack.length > 200) stack.shift();
         }
         redoStackRef.current = [];
+        syncHistorySize();
       }
     }
 
@@ -475,6 +486,7 @@ export function CalendarWorkspace() {
       skipHistory: true,
     });
     to.current.push(entry);
+    syncHistorySize();
     // Like a spreadsheet, jump to where the change happened
     if (entry.view.year !== activeYear && yearsCache[entry.view.year]) {
       setActiveYear(entry.view.year);
@@ -858,6 +870,27 @@ export function CalendarWorkspace() {
                   <ClipboardPaste className="w-3.5 h-3.5" />
                   Paste month
                 </button>
+                <span className="mx-1 h-5 w-px bg-gray-300" aria-hidden />
+                <button
+                  type="button"
+                  onClick={() => runHistory("undo")}
+                  disabled={historySize.undo === 0}
+                  title="Undo (Ctrl+Z)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runHistory("redo")}
+                  disabled={historySize.redo === 0}
+                  title="Redo (Ctrl+Y)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                  Redo
+                </button>
               </>
             )}
           </div>
@@ -905,6 +938,10 @@ export function CalendarWorkspace() {
               handleUpdateCell(activeSheet, slotKey, cell, true)
             }
             onClearCells={handleClearCells}
+            canUndo={historySize.undo > 0}
+            canRedo={historySize.redo > 0}
+            onUndo={() => runHistory("undo")}
+            onRedo={() => runHistory("redo")}
             onUpdateOverflowLabel={(slotKey, label) =>
               handleUpdateOverflowLabel(activeSheet, slotKey, label)
             }

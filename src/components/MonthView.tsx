@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ClipboardPaste, Copy } from "lucide-react";
+import { ClipboardPaste, Copy, Redo2, Undo2 } from "lucide-react";
 import {
   DEFAULT_MONTH_NOTE,
   MONTH_NAMES_UPPER,
@@ -31,6 +31,10 @@ interface MonthViewProps {
   onPasteRange: (anchorWeek: number, anchorDow: number) => void;
   /** Clears the contents (never the day numbers) of the given slots */
   onClearCells: (slotKeys: string[]) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   selectedCell: SelectedCellInfo | null;
   onSelectCell: (info: SelectedCellInfo | null) => void;
   onUpdateCell: (slotKey: string, cell: CellData) => void;
@@ -104,6 +108,10 @@ export function MonthView({
   onCopyRange,
   onPasteRange,
   onClearCells,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   selectedCell,
   onSelectCell,
   onUpdateCell,
@@ -536,12 +544,13 @@ export function MonthView({
       {popup && range && (
         <div
           data-cell-popup
-          className="no-print fixed z-50 flex items-center gap-1 rounded-lg border border-gray-300 bg-white p-1 shadow-lg text-[12.5px]"
+          className="no-print fixed z-50 flex flex-col gap-1 rounded-lg border border-gray-300 bg-white p-1 shadow-lg text-[12.5px]"
           style={{
-            left: Math.min(popup.x + 10, window.innerWidth - 200),
-            top: Math.min(popup.y + 10, window.innerHeight - 50),
+            left: Math.min(popup.x + 10, window.innerWidth - 260),
+            top: Math.min(popup.y + 10, window.innerHeight - 90),
           }}
         >
+          <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={popupCopy}
@@ -561,6 +570,18 @@ export function MonthView({
               Paste here
             </button>
           )}
+          </div>
+          <div className="flex items-center gap-1 border-t border-gray-200 pt-1">
+            <button type="button" onClick={onUndo} disabled={!canUndo} className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium text-gray-800 hover:bg-gray-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+              <Undo2 className="w-3.5 h-3.5" />
+              Undo
+              <span className="text-[11px] text-gray-400">{isMac ? "⌘Z" : "Ctrl+Z"}</span>
+            </button>
+            <button type="button" onClick={onRedo} disabled={!canRedo} className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium text-gray-800 hover:bg-gray-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+              <Redo2 className="w-3.5 h-3.5" />
+              Redo
+            </button>
+          </div>
         </div>
       )}
     </div>
