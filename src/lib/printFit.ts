@@ -46,11 +46,22 @@ function fitForPrint(): () => void {
   const availH = (page.h - MARGIN_IN * 2) * 96;
   const scale =
     Math.min(availW / natural.width, availH / natural.height) * SAFETY;
-  el.style.zoom = String(Math.max(0.1, scale));
+  const z = Math.max(0.1, scale);
+  el.style.zoom = String(z);
+
+  // Vertical centring: give the page root the exact printable height and let
+  // flexbox (see globals.css) centre the sheet using its real printed size.
+  const root = document.querySelector<HTMLElement>(".print-root");
+  const savedRootStyle = root?.getAttribute("style") ?? null;
+  if (root) root.style.height = `${Math.floor(availH) - 2}px`;
 
   return () => {
     if (savedStyle === null) el.removeAttribute("style");
     else el.setAttribute("style", savedStyle);
+    if (root) {
+      if (savedRootStyle === null) root.removeAttribute("style");
+      else root.setAttribute("style", savedRootStyle);
+    }
     savedHeights.forEach((h, ta) => {
       ta.style.height = h;
     });

@@ -45,11 +45,15 @@ body {
   html,
   body {
     height: auto !important;
+    background: #ffffff !important;
   }
 
   .print-root {
     min-height: 0 !important;
-    display: block !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: center !important;
+    overflow: hidden !important;
     background: #ffffff !important;
   }
 
@@ -64,6 +68,7 @@ body {
   }
 
   .print-sheet-container {
+    flex: 0 0 auto !important;
     padding: 0 !important;
     margin: 0 !important;
     overflow: visible !important;
@@ -75,7 +80,7 @@ body {
   .print-year-canvas,
   .print-month-canvas {
     max-width: none !important;
-    margin: 0 auto !important;
+    margin: 0 auto; /* fallback; installPrintFit() sets exact centring inline */
     overflow: visible !important;
     box-shadow: none !important;
     break-inside: avoid;
