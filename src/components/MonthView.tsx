@@ -119,6 +119,7 @@ export function MonthView({
   const [range, setRange] = useState<CellRange | null>(null);
   const [dragging, setDragging] = useState(false);
   const [popup, setPopup] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{ r: number; c: number; active: boolean } | null>(null);
   // Rubber-band selection started from outside any day cell
   const marqueeRef = useRef<{ x0: number; y0: number; active: boolean } | null>(null);
   const [marquee, setMarquee] = useState<{
@@ -175,6 +176,11 @@ export function MonthView({
 
   useEffect(() => {
     const onMouseUp = (e: MouseEvent) => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDragging(false);
+      if (d?.active) setPopup({ x: e.clientX, y: e.clientY });
+
       const m = marqueeRef.current;
       marqueeRef.current = null;
       if (m?.active) {
@@ -196,11 +202,7 @@ export function MonthView({
         if (Math.abs(e.clientX - m.x0) < 4 && Math.abs(e.clientY - m.y0) < 4) return;
         m.active = true;
         setDragging(true);
-        const ae = document.activeElement as HTMLTextAreaElement | null;
-        if (ae && ae.tagName === "TEXTAREA") {
-          ae.setSelectionRange(ae.selectionEnd, ae.selectionEnd); // drop any text selection
-        }
-        ae?.blur?.();
+        (document.activeElement as HTMLElement | null)?.blur?.();
         window.getSelection()?.removeAllRanges();
       }
       const left = Math.min(m.x0, e.clientX);
@@ -233,20 +235,17 @@ export function MonthView({
       setRange(null);
       setPopup(null);
 
-      // Pressing anywhere on the sheet (cells included) and dragging starts a
-      // rubber-band selection; a plain click still just focuses the cell.
+      // Pressing on empty space (not a cell or control) starts a rubber-band selection
       if (e.button !== 0 || !target?.closest) return;
       const main = target.closest("main");
       if (!main) return;
-      if (target.closest("input, button, a, select")) return;
+      if (target.closest("[data-cell-box], textarea, input, button, a, select")) return;
       const mr = main.getBoundingClientRect();
       if (e.clientX > mr.left + main.clientWidth || e.clientY > mr.top + main.clientHeight) {
         return; // scrollbar
       }
-      if (!target.closest("textarea")) {
-        e.preventDefault(); // no text selection while dragging
-        (document.activeElement as HTMLElement | null)?.blur?.();
-      }
+      e.preventDefault(); // no text selection while dragging
+      (document.activeElement as HTMLElement | null)?.blur?.();
       marqueeRef.current = { x0: e.clientX, y0: e.clientY, active: false };
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -318,6 +317,33 @@ export function MonthView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleCellMouseDown = (e: React.MouseEvent, r: number, c: number) => {
+    if (e.button !== 0) return;
+    dragRef.current = { r, c, active: false };
+  };
+
+  const handleCellMouseEnter = (e: React.MouseEvent, r: number, c: number) => {
+    const d = dragRef.current;
+    if (!d || !(e.buttons & 1)) return;
+    if (!d.active) {
+      if (d.r === r && d.c === c) return;
+      d.active = true;
+      setDragging(true);
+      const ae = document.activeElement as HTMLTextAreaElement | null;
+      if (ae && ae.tagName === "TEXTAREA") {
+        ae.setSelectionRange(ae.selectionEnd, ae.selectionEnd);
+        ae.blur();
+      }
+      window.getSelection()?.removeAllRanges();
+    }
+    setRange({
+      r1: Math.min(d.r, r),
+      c1: Math.min(d.c, c),
+      r2: Math.max(d.r, r),
+      c2: Math.max(d.c, c),
+    });
+  };
 
   const popupCopy = async () => {
     if (!range) return;
@@ -444,6 +470,8 @@ export function MonthView({
                         data-cell-box
                         data-r={wIdx}
                         data-c={colIdx}
+                        onMouseDown={(e) => handleCellMouseDown(e, wIdx, colIdx)}
+                        onMouseEnter={(e) => handleCellMouseEnter(e, wIdx, colIdx)}
                         className={`min-h-[100px] ${
                           inRange
                             ? "bg-[#1a73e8]/15 ring-2 ring-inset ring-[#1a73e8] print:ring-0 print:bg-transparent"
