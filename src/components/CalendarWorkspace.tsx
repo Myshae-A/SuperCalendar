@@ -30,7 +30,6 @@ import {
   bootstrapUser,
   loadYearDocument,
   saveCellsBatch,
-  saveMonthNotes,
   saveOverflowLabel,
 } from "@/lib/calendarStore";
 import { MONTH_NAMES, resolveSlotOwner } from "@/lib/calendarMath";
@@ -613,32 +612,6 @@ export function CalendarWorkspace() {
     );
   };
 
-  const handleUpdateNotes = (monthIndex: number, notes: string) => {
-    const yearForWrite = activeYear;
-    setYearsCache((prev) => {
-      const yr = prev[yearForWrite] || createBlankYearDocument(yearForWrite);
-      const mKey = String(monthIndex);
-      const existingMonth = yr.months[mKey] || createBlankMonthData();
-      return {
-        ...prev,
-        [yearForWrite]: {
-          ...yr,
-          months: {
-            ...yr.months,
-            [mKey]: {
-              ...existingMonth,
-              notes,
-            },
-          },
-        },
-      };
-    });
-
-    scheduleCloudWrite(`notes:${yearForWrite}:${monthIndex}`, () =>
-      saveMonthNotes(firebaseUser!.uid, yearForWrite, monthIndex, notes)
-    );
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#f1f3f4]">
@@ -945,7 +918,6 @@ export function CalendarWorkspace() {
             onUpdateOverflowLabel={(slotKey, label) =>
               handleUpdateOverflowLabel(activeSheet, slotKey, label)
             }
-            onUpdateNotes={(notes) => handleUpdateNotes(activeSheet, notes)}
           />
         )}
       </main>

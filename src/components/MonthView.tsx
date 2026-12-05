@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ClipboardPaste, Copy, Trash2 } from "lucide-react";
 import {
-  isLegacyDefaultNote,
   MONTH_NAMES_UPPER,
   WEEKDAY_NAMES_FULL,
   buildMonthGrid,
@@ -35,7 +34,6 @@ interface MonthViewProps {
   onSelectCell: (info: SelectedCellInfo | null) => void;
   onUpdateCell: (slotKey: string, cell: CellData) => void;
   onUpdateOverflowLabel: (slotKey: string, label: string) => void;
-  onUpdateNotes: (notes: string) => void;
 }
 
 interface AutoTextareaProps {
@@ -108,11 +106,9 @@ export function MonthView({
   onSelectCell,
   onUpdateCell,
   onUpdateOverflowLabel,
-  onUpdateNotes,
 }: MonthViewProps) {
   const weeks = buildMonthGrid(year, monthIndex);
   const monthTitle = `${MONTH_NAMES_UPPER[monthIndex]} ${year}`;
-  const notesValue = isLegacyDefaultNote(monthData.notes) ? "" : monthData.notes ?? "";
 
   // ---- Drag-select / copy / paste of day cells ----
   const gridRef = useRef<HTMLDivElement>(null);
@@ -518,16 +514,8 @@ export function MonthView({
           })}
         </div>
 
-        {/* Bottom Notes Row */}
-        <div className={`pt-2 pb-1 ${notesValue ? "" : "print:hidden"}`}>
-          <input
-            type="text"
-            value={notesValue}
-            onChange={(e) => onUpdateNotes(e.target.value)}
-            aria-label="Month notes"
-            className="w-full bg-transparent outline-none text-[16px] sm:text-[18px] text-[#000000] font-[Arial,Helvetica,sans-serif] px-0.5 py-1 focus:bg-white/60 rounded-xs"
-          />
-        </div>
+        {/* Blank area under the grid (marquee selection can start here) */}
+        <div className="h-12 print:hidden" aria-hidden />
       </div>
 
       {marquee && (
