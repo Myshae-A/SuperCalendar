@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ClipboardPaste, Copy, Trash2 } from "lucide-react";
 import {
-  DEFAULT_MONTH_NOTE,
+  isLegacyDefaultNote,
   MONTH_NAMES_UPPER,
   WEEKDAY_NAMES_FULL,
   buildMonthGrid,
@@ -112,7 +112,7 @@ export function MonthView({
 }: MonthViewProps) {
   const weeks = buildMonthGrid(year, monthIndex);
   const monthTitle = `${MONTH_NAMES_UPPER[monthIndex]} ${year}`;
-  const notesValue = monthData.notes ?? DEFAULT_MONTH_NOTE;
+  const notesValue = isLegacyDefaultNote(monthData.notes) ? "" : monthData.notes ?? "";
 
   // ---- Drag-select / copy / paste of day cells ----
   const gridRef = useRef<HTMLDivElement>(null);
@@ -519,7 +519,7 @@ export function MonthView({
         </div>
 
         {/* Bottom Notes Row */}
-        <div className="pt-2 pb-1">
+        <div className={`pt-2 pb-1 ${notesValue ? "" : "print:hidden"}`}>
           <input
             type="text"
             value={notesValue}

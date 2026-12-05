@@ -59,6 +59,7 @@ import {
   UserProfile,
   YearDocument,
 } from "@/types/calendar";
+import { installPrintFit } from "@/lib/printFit";
 import { YearView } from "@/components/YearView";
 import { MonthView, SelectedCellInfo } from "@/components/MonthView";
 import { AddYearModal } from "@/components/AddYearModal";
@@ -496,6 +497,9 @@ export function CalendarWorkspace() {
     showToast(dir === "undo" ? "Undo" : "Redo");
   };
 
+  // Scale the sheet to fill exactly one printed page
+  useEffect(() => installPrintFit(), []);
+
   const historyHandlersRef = useRef({ undo: () => {}, redo: () => {} });
   useEffect(() => {
     historyHandlersRef.current = {
@@ -663,7 +667,7 @@ export function CalendarWorkspace() {
   const userDisplayEmail = firebaseUser?.email || previewEmail || "";
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#e8eaed]">
+    <div className="print-root min-h-screen flex flex-col bg-[#e8eaed]">
       {/* Top Google Sheets-inspired Header & Year Tabs Bar */}
       <header className="no-print bg-white border-b border-gray-300 sticky top-0 z-30">
         {/* Row 1: App Brand + Year Tabs + User Controls */}

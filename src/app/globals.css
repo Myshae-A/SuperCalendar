@@ -42,6 +42,17 @@ body {
     margin: 0.35in;
   }
 
+  html,
+  body {
+    height: auto !important;
+  }
+
+  .print-root {
+    min-height: 0 !important;
+    display: block !important;
+    background: #ffffff !important;
+  }
+
   body {
     background: #ffffff !important;
     -webkit-print-color-adjust: exact !important;
@@ -60,15 +71,18 @@ body {
     box-shadow: none !important;
   }
 
-  .print-year-canvas {
-    width: 100% !important;
+  /* Width/zoom are set by installPrintFit() so the sheet fills one page */
+  .print-year-canvas,
+  .print-month-canvas {
     max-width: none !important;
+    margin: 0 auto !important;
+    overflow: visible !important;
     box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 
-  .print-month-canvas {
-    width: 100% !important;
-    max-width: none !important;
-    box-shadow: none !important;
+  .print-month-canvas > div {
+    min-width: 0 !important;
   }
 }

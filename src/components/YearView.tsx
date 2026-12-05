@@ -19,7 +19,7 @@ export function YearView({ year, yearDoc, onSelectMonth }: YearViewProps) {
     <div className="print-year-canvas w-full max-w-[1160px] mx-auto bg-[#004561] text-white shadow-md select-none font-[Arial,Helvetica,sans-serif]">
       <div className="flex items-stretch px-5 sm:px-9 py-6 sm:py-8 gap-4 sm:gap-8">
         {/* 3x4 Grid of 12 Months */}
-        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5">
+        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 print:grid-cols-3! gap-x-8 gap-y-5">
           {MONTH_NAMES_UPPER.map((monthLabel, monthIndex) => {
             const weeks = buildMonthGrid(year, monthIndex, 6);
             const monthCells = yearDoc.months?.[String(monthIndex)]?.cells || {};
