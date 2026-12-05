@@ -1,9 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { ClipboardPaste, Copy } from "lucide-react";
+import { ClipboardPaste, Copy, Trash2 } from "lucide-react";
 import {
-  DEFAULT_MONTH_NOTE,
   MONTH_NAMES_UPPER,
   WEEKDAY_NAMES_FULL,
   buildMonthGrid,
@@ -29,11 +28,12 @@ interface MonthViewProps {
   /** Called with the copied block; returns the text to put on the system clipboard */
   onCopyRange: (matrix: (CellData | null)[][]) => string;
   onPasteRange: (anchorWeek: number, anchorDow: number) => void;
+  /** Clears the contents (never the day numbers) of the given slots */
+  onClearCells: (slotKeys: string[]) => void;
   selectedCell: SelectedCellInfo | null;
   onSelectCell: (info: SelectedCellInfo | null) => void;
   onUpdateCell: (slotKey: string, cell: CellData) => void;
   onUpdateOverflowLabel: (slotKey: string, label: string) => void;
-  onUpdateNotes: (notes: string) => void;
 }
 
 interface AutoTextareaProps {
@@ -101,15 +101,14 @@ export function MonthView({
   rangeSignature,
   onCopyRange,
   onPasteRange,
+  onClearCells,
   selectedCell,
   onSelectCell,
   onUpdateCell,
   onUpdateOverflowLabel,
-  onUpdateNotes,
 }: MonthViewProps) {
   const weeks = buildMonthGrid(year, monthIndex);
   const monthTitle = `${MONTH_NAMES_UPPER[monthIndex]} ${year}`;
-  const notesValue = monthData.notes ?? DEFAULT_MONTH_NOTE;
 
   // ---- Drag-select / copy / paste of day cells ----
   const gridRef = useRef<HTMLDivElement>(null);
@@ -117,10 +116,36 @@ export function MonthView({
   const [dragging, setDragging] = useState(false);
   const [popup, setPopup] = useState<{ x: number; y: number } | null>(null);
   const dragRef = useRef<{ r: number; c: number; active: boolean } | null>(null);
+  // Rubber-band selection started from outside any day cell
+  const marqueeRef = useRef<{ x0: number; y0: number; active: boolean } | null>(null);
+  const [marquee, setMarquee] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
-  const latest = useRef({ range, rangeSignature, weeks, getCell, onCopyRange, onPasteRange });
+  const latest = useRef({
+    range,
+    rangeSignature,
+    weeks,
+    getCell,
+    onCopyRange,
+    onPasteRange,
+    onClearCells,
+    onSelectCell,
+  });
   useEffect(() => {
-    latest.current = { range, rangeSignature, weeks, getCell, onCopyRange, onPasteRange };
+    latest.current = {
+      range,
+      rangeSignature,
+      weeks,
+      getCell,
+      onCopyRange,
+      onPasteRange,
+      onClearCells,
+      onSelectCell,
+    };
   });
 
   const buildMatrix = (rg: CellRange) => {
@@ -153,17 +178,98 @@ export function MonthView({
       dragRef.current = null;
       setDragging(false);
       if (d?.active) setPopup({ x: e.clientX, y: e.clientY });
+
+      const m = marqueeRef.current;
+      marqueeRef.current = null;
+      if (m?.active) {
+        setMarquee(null);
+        setDragging(false);
+        if (latest.current.range) setPopup({ x: e.clientX, y: e.clientY });
+      }
+    };
+    const onMouseMove = (e: MouseEvent) => {
+      const m = marqueeRef.current;
+      if (!m) return;
+      if (!(e.buttons & 1)) {
+        marqueeRef.current = null;
+        setMarquee(null);
+        setDragging(false);
+        return;
+      }
+      if (!m.active) {
+        if (Math.abs(e.clientX - m.x0) < 4 && Math.abs(e.clientY - m.y0) < 4) return;
+        m.active = true;
+        setDragging(true);
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        window.getSelection()?.removeAllRanges();
+      }
+      const left = Math.min(m.x0, e.clientX);
+      const top = Math.min(m.y0, e.clientY);
+      const right = Math.max(m.x0, e.clientX);
+      const bottom = Math.max(m.y0, e.clientY);
+      setMarquee({ left, top, width: right - left, height: bottom - top });
+
+      // Select every day cell the rectangle touches
+      let r1 = Infinity,
+        c1 = Infinity,
+        r2 = -1,
+        c2 = -1;
+      gridRef.current?.querySelectorAll<HTMLElement>("[data-cell-box]").forEach((box) => {
+        const b = box.getBoundingClientRect();
+        if (b.right > left && b.left < right && b.bottom > top && b.top < bottom) {
+          const r = Number(box.dataset.r);
+          const c = Number(box.dataset.c);
+          r1 = Math.min(r1, r);
+          r2 = Math.max(r2, r);
+          c1 = Math.min(c1, c);
+          c2 = Math.max(c2, c);
+        }
+      });
+      setRange(r2 >= 0 ? { r1, c1, r2, c2 } : null);
     };
     const onMouseDown = (e: MouseEvent) => {
-      if ((e.target as HTMLElement | null)?.closest?.("[data-cell-popup]")) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("[data-cell-popup]")) return;
       setRange(null);
       setPopup(null);
+      // Clicking off any day cell (margins, blank areas) also drops the single-cell selection.
+      // The header is excluded: its text-color buttons act on the selected cell.
+      if (!target?.closest?.("[data-cell-box], header, footer")) {
+        latest.current.onSelectCell(null);
+      }
+
+      // Pressing on empty space (not a cell or control) starts a rubber-band selection
+      if (e.button !== 0 || !target?.closest) return;
+      const main = target.closest("main");
+      if (!main) return;
+      if (target.closest("[data-cell-box], textarea, input, button, a, select")) return;
+      const mr = main.getBoundingClientRect();
+      if (e.clientX > mr.left + main.clientWidth || e.clientY > mr.top + main.clientHeight) {
+        return; // scrollbar
+      }
+      e.preventDefault(); // no text selection while dragging
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      marqueeRef.current = { x0: e.clientX, y0: e.clientY, active: false };
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setRange(null);
         setPopup(null);
+        return;
       }
+      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      const rg = latest.current.range;
+      const t = e.target as HTMLElement | null;
+      if (!rg || (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT"))) return;
+      e.preventDefault();
+      const keys: string[] = [];
+      for (let r = rg.r1; r <= rg.r2; r++) {
+        for (let c = rg.c1; c <= rg.c2; c++) {
+          keys.push(latest.current.weeks[r][c].slotKey);
+        }
+      }
+      latest.current.onClearCells(keys);
+      setPopup(null);
     };
     const onCopy = (e: ClipboardEvent) => {
       const { range: rg } = latest.current;
@@ -199,12 +305,14 @@ export function MonthView({
       setPopup(null);
     };
     window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("copy", onCopy);
     document.addEventListener("paste", onPaste);
     return () => {
       window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("copy", onCopy);
@@ -254,6 +362,16 @@ export function MonthView({
   const popupPaste = () => {
     if (!range) return;
     latest.current.onPasteRange(range.r1, range.c1);
+    setPopup(null);
+  };
+
+  const popupDelete = () => {
+    if (!range) return;
+    const keys: string[] = [];
+    for (let r = range.r1; r <= range.r2; r++) {
+      for (let c = range.c1; c <= range.c2; c++) keys.push(latest.current.weeks[r][c].slotKey);
+    }
+    latest.current.onClearCells(keys);
     setPopup(null);
   };
 
@@ -352,6 +470,9 @@ export function MonthView({
                     return (
                       <div
                         key={slot.slotKey}
+                        data-cell-box
+                        data-r={wIdx}
+                        data-c={colIdx}
                         onMouseDown={(e) => handleCellMouseDown(e, wIdx, colIdx)}
                         onMouseEnter={(e) => handleCellMouseEnter(e, wIdx, colIdx)}
                         className={`min-h-[100px] ${
@@ -400,27 +521,33 @@ export function MonthView({
           })}
         </div>
 
-        {/* Bottom Notes Row */}
-        <div className="pt-2 pb-1">
-          <input
-            type="text"
-            value={notesValue}
-            onChange={(e) => onUpdateNotes(e.target.value)}
-            aria-label="Month notes"
-            className="w-full bg-transparent outline-none text-[16px] sm:text-[18px] text-[#000000] font-[Arial,Helvetica,sans-serif] px-0.5 py-1 focus:bg-white/60 rounded-xs"
-          />
-        </div>
+        {/* Blank area under the grid (marquee selection can start here) */}
+        <div className="h-12 print:hidden" aria-hidden />
       </div>
+
+      {marquee && (
+        <div
+          aria-hidden
+          className="no-print pointer-events-none fixed z-[60] border border-[#1a73e8] bg-[#1a73e8]/20"
+          style={{
+            left: marquee.left,
+            top: marquee.top,
+            width: marquee.width,
+            height: marquee.height,
+          }}
+        />
+      )}
 
       {popup && range && (
         <div
           data-cell-popup
-          className="no-print fixed z-50 flex items-center gap-1 rounded-lg border border-gray-300 bg-white p-1 shadow-lg text-[12.5px]"
+          className="no-print fixed z-50 flex flex-col gap-1 rounded-lg border border-gray-300 bg-white p-1 shadow-lg text-[12.5px]"
           style={{
-            left: Math.min(popup.x + 10, window.innerWidth - 200),
-            top: Math.min(popup.y + 10, window.innerHeight - 50),
+            left: Math.min(popup.x + 10, window.innerWidth - 380),
+            top: Math.min(popup.y + 10, window.innerHeight - 60),
           }}
         >
+          <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={popupCopy}
@@ -440,6 +567,16 @@ export function MonthView({
               Paste here
             </button>
           )}
+            <button
+              type="button"
+              onClick={popupDelete}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium text-red-600 hover:bg-red-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete
+              <span className="text-[11px] text-red-300">Del</span>
+            </button>
+          </div>
         </div>
       )}
     </div>

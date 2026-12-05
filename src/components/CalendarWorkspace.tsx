@@ -17,6 +17,8 @@ import {
   Check,
   Copy,
   ClipboardPaste,
+  Undo2,
+  Redo2,
 } from "lucide-react";
 import {
   auth,
@@ -28,7 +30,6 @@ import {
   bootstrapUser,
   loadYearDocument,
   saveCellsBatch,
-  saveMonthNotes,
   saveOverflowLabel,
 } from "@/lib/calendarStore";
 import { MONTH_NAMES, resolveSlotOwner } from "@/lib/calendarMath";
@@ -57,12 +58,21 @@ import {
   UserProfile,
   YearDocument,
 } from "@/types/calendar";
+import { installPrintFit } from "@/lib/printFit";
 import { YearView } from "@/components/YearView";
 import { MonthView, SelectedCellInfo } from "@/components/MonthView";
 import { AddYearModal } from "@/components/AddYearModal";
 import { LoginScreen } from "@/components/LoginScreen";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error" | "preview";
+
+interface HistoryEntry {
+  undo: CellEdit[];
+  redo: CellEdit[];
+  view: { year: number; sheet: SheetTabId };
+  coalesce?: string;
+  time: number;
+}
 
 export function CalendarWorkspace() {
   const [authLoading, setAuthLoading] = useState(isFirebaseConfigured);
@@ -84,6 +94,14 @@ export function CalendarWorkspace() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const migratedRef = useRef<Set<string>>(new Set());
+  const undoStackRef = useRef<HistoryEntry[]>([]);
+  const redoStackRef = useRef<HistoryEntry[]>([]);
+  const [historySize, setHistorySize] = useState({ undo: 0, redo: 0 });
+  const syncHistorySize = () =>
+    setHistorySize({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
 
   const showToast = (message: string) => {
     setToast(message);
@@ -175,6 +193,9 @@ export function CalendarWorkspace() {
       : createBlankYearDocument(initialYear);
 
     migratedRef.current.clear();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistorySize({ undo: 0, redo: 0 });
     setPreviewEmail(normalized);
     setProfile({
       email: normalized,
@@ -192,6 +213,9 @@ export function CalendarWorkspace() {
     clearAllPendingTimers();
     setSelectedCell(null);
     migratedRef.current.clear();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    setHistorySize({ undo: 0, redo: 0 });
     setMonthClip(null);
     setRangeClip(null);
     if (previewEmail) {
@@ -277,10 +301,49 @@ export function CalendarWorkspace() {
    * months (white cells) or the adjacent years; years that are not part of this
    * user's calendar are ignored.
    */
-  const applyCellEdits = (edits: CellEdit[], debounceKey: string) => {
+  const applyCellEdits = (
+    edits: CellEdit[],
+    debounceKey: string,
+    opts?: { coalesce?: string; skipHistory?: boolean }
+  ) => {
     const knownYears = new Set([activeYear, ...(profile?.years ?? [])]);
     const usable = edits.filter((e) => knownYears.has(e.year));
     if (usable.length === 0) return;
+
+    if (!opts?.skipHistory) {
+      // Remember what each cell held so the change can be undone
+      const undo: CellEdit[] = usable
+        .filter((e) => yearsCache[e.year] || e.year === activeYear)
+        .map((e) => ({
+          ...e,
+          cell: normalizeCell(
+            yearsCache[e.year]?.months?.[String(e.monthIndex)]?.cells?.[e.key]
+          ),
+        }));
+      const changed = undo.some(
+        (u, i) => JSON.stringify(u.cell) !== JSON.stringify(normalizeCell(usable[i]?.cell))
+      );
+      if (undo.length === usable.length && changed) {
+        const stack = undoStackRef.current;
+        const top = stack[stack.length - 1];
+        const now = Date.now();
+        if (opts?.coalesce && top && top.coalesce === opts.coalesce && now - top.time < 1200) {
+          top.redo = usable; // keep typing in one cell as a single undo step
+          top.time = now;
+        } else {
+          stack.push({
+            undo,
+            redo: usable,
+            view: { year: activeYear, sheet: activeSheet },
+            coalesce: opts?.coalesce,
+            time: now,
+          });
+          if (stack.length > 200) stack.shift();
+        }
+        redoStackRef.current = [];
+        syncHistorySize();
+      }
+    }
 
     setYearsCache((prev) => {
       const next = { ...prev };
@@ -367,21 +430,31 @@ export function CalendarWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeYear, profile, firebaseUser]);
 
-  const handleUpdateCell = (
+  /** Edits for one slot: the owning month's cell, plus clearing any stale white-cell copy */
+  const buildSlotEdits = (
     monthIndex: number,
     slotKey: string,
-    cell: CellData
-  ) => {
+    cell: CellData | null
+  ): CellEdit[] => {
     const owner = resolveSlotOwner(activeYear, monthIndex, slotKey);
     const edits: CellEdit[] = [{ ...owner, cell: normalizeCell(cell) }];
-    // Drop any stale copy stored under the white-cell key itself
     if (slotKey !== owner.key) {
       edits.push({ year: activeYear, monthIndex, key: slotKey, cell: null });
     }
-    // Keep the colour even for an empty cell so the toolbar reflects the choice
-    if (!edits[0].cell && cell.color === "red") edits[0].cell = { text: "", color: "red" };
+    return edits;
+  };
 
-    applyCellEdits(edits, `${owner.monthIndex}:${owner.key}`);
+  const handleUpdateCell = (
+    monthIndex: number,
+    slotKey: string,
+    cell: CellData,
+    isTyping = false
+  ) => {
+    const edits = buildSlotEdits(monthIndex, slotKey, cell);
+    const o = edits[0];
+    applyCellEdits(edits, `${o.monthIndex}:${o.key}`, {
+      coalesce: isTyping ? `type:${o.year}:${o.monthIndex}:${o.key}` : undefined,
+    });
 
     if (
       selectedCell &&
@@ -394,6 +467,63 @@ export function CalendarWorkspace() {
       });
     }
   };
+
+  const handleClearCells = (slotKeys: string[]) => {
+    if (activeSheet === "year") return;
+    const month = activeSheet;
+    applyCellEdits(
+      slotKeys.flatMap((k) => buildSlotEdits(month, k, null)),
+      `clear:${Date.now()}`
+    );
+  };
+
+  const runHistory = (dir: "undo" | "redo") => {
+    const from = dir === "undo" ? undoStackRef : redoStackRef;
+    const to = dir === "undo" ? redoStackRef : undoStackRef;
+    const entry = from.current.pop();
+    if (!entry) return;
+    applyCellEdits(dir === "undo" ? entry.undo : entry.redo, `${dir}:${Date.now()}`, {
+      skipHistory: true,
+    });
+    to.current.push(entry);
+    syncHistorySize();
+    // Like a spreadsheet, jump to where the change happened
+    if (entry.view.year !== activeYear && yearsCache[entry.view.year]) {
+      setActiveYear(entry.view.year);
+    }
+    setActiveSheet(entry.view.sheet);
+    setSelectedCell(null);
+    showToast(dir === "undo" ? "Undo" : "Redo");
+  };
+
+  // Scale the sheet to fill exactly one printed page
+  useEffect(() => installPrintFit(), []);
+
+  const historyHandlersRef = useRef({ undo: () => {}, redo: () => {} });
+  useEffect(() => {
+    historyHandlersRef.current = {
+      undo: () => runHistory("undo"),
+      redo: () => runHistory("redo"),
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      // Real single-line inputs (notes, labels, modal) keep their own undo
+      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        historyHandlersRef.current.undo();
+      } else if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        historyHandlersRef.current.redo();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   const handleToggleSelectedColor = (color: TextColor) => {
     if (!selectedCell) return;
@@ -482,32 +612,6 @@ export function CalendarWorkspace() {
     );
   };
 
-  const handleUpdateNotes = (monthIndex: number, notes: string) => {
-    const yearForWrite = activeYear;
-    setYearsCache((prev) => {
-      const yr = prev[yearForWrite] || createBlankYearDocument(yearForWrite);
-      const mKey = String(monthIndex);
-      const existingMonth = yr.months[mKey] || createBlankMonthData();
-      return {
-        ...prev,
-        [yearForWrite]: {
-          ...yr,
-          months: {
-            ...yr.months,
-            [mKey]: {
-              ...existingMonth,
-              notes,
-            },
-          },
-        },
-      };
-    });
-
-    scheduleCloudWrite(`notes:${yearForWrite}:${monthIndex}`, () =>
-      saveMonthNotes(firebaseUser!.uid, yearForWrite, monthIndex, notes)
-    );
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#f1f3f4]">
@@ -536,7 +640,7 @@ export function CalendarWorkspace() {
   const userDisplayEmail = firebaseUser?.email || previewEmail || "";
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#e8eaed]">
+    <div className="print-root min-h-screen flex flex-col bg-[#e8eaed]">
       {/* Top Google Sheets-inspired Header & Year Tabs Bar */}
       <header className="no-print bg-white border-b border-gray-300 sticky top-0 z-30">
         {/* Row 1: App Brand + Year Tabs + User Controls */}
@@ -743,6 +847,27 @@ export function CalendarWorkspace() {
                   <ClipboardPaste className="w-3.5 h-3.5" />
                   Paste month
                 </button>
+                <span className="mx-1 h-5 w-px bg-gray-300" aria-hidden />
+                <button
+                  type="button"
+                  onClick={() => runHistory("undo")}
+                  disabled={historySize.undo === 0}
+                  title="Undo (Ctrl+Z)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runHistory("redo")}
+                  disabled={historySize.redo === 0}
+                  title="Redo (Ctrl+Y)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-gray-300 bg-white text-[12px] font-medium text-gray-700 hover:bg-gray-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-white"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                  Redo
+                </button>
               </>
             )}
           </div>
@@ -787,12 +912,12 @@ export function CalendarWorkspace() {
             selectedCell={selectedCell}
             onSelectCell={setSelectedCell}
             onUpdateCell={(slotKey, cell) =>
-              handleUpdateCell(activeSheet, slotKey, cell)
+              handleUpdateCell(activeSheet, slotKey, cell, true)
             }
+            onClearCells={handleClearCells}
             onUpdateOverflowLabel={(slotKey, label) =>
               handleUpdateOverflowLabel(activeSheet, slotKey, label)
             }
-            onUpdateNotes={(notes) => handleUpdateNotes(activeSheet, notes)}
           />
         )}
       </main>

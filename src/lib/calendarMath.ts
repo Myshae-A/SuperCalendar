@@ -27,8 +27,12 @@ export const WEEKDAY_NAMES_FULL = [
 
 export const WEEKDAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"] as const;
 
-export const DEFAULT_MONTH_NOTE =
-  'Make sure to press "CTRL and ENTER" to get next line in a text box!! ';
+export const DEFAULT_MONTH_NOTE = "";
+
+/** True for the old built-in "CTRL and ENTER" instructions that used to be stored in every month. */
+export function isLegacyDefaultNote(note: string | undefined): boolean {
+  return !!note && /CTRL and ENTER/i.test(note);
+}
 
 export interface GridSlot {
   /** Unique cell key in MonthData.cells: "1".."31", or "prev-<d>" / "next-<d>" */
