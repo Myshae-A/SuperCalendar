@@ -64,6 +64,14 @@ import { LoginScreen } from "@/components/LoginScreen";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error" | "preview";
 
+interface HistoryEntry {
+  undo: CellEdit[];
+  redo: CellEdit[];
+  view: { year: number; sheet: SheetTabId };
+  coalesce?: string;
+  time: number;
+}
+
 export function CalendarWorkspace() {
   const [authLoading, setAuthLoading] = useState(isFirebaseConfigured);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -84,6 +92,8 @@ export function CalendarWorkspace() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const migratedRef = useRef<Set<string>>(new Set());
+  const undoStackRef = useRef<HistoryEntry[]>([]);
+  const redoStackRef = useRef<HistoryEntry[]>([]);
 
   const showToast = (message: string) => {
     setToast(message);
@@ -175,6 +185,8 @@ export function CalendarWorkspace() {
       : createBlankYearDocument(initialYear);
 
     migratedRef.current.clear();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     setPreviewEmail(normalized);
     setProfile({
       email: normalized,
@@ -192,6 +204,8 @@ export function CalendarWorkspace() {
     clearAllPendingTimers();
     setSelectedCell(null);
     migratedRef.current.clear();
+    undoStackRef.current = [];
+    redoStackRef.current = [];
     setMonthClip(null);
     setRangeClip(null);
     if (previewEmail) {
@@ -277,10 +291,48 @@ export function CalendarWorkspace() {
    * months (white cells) or the adjacent years; years that are not part of this
    * user's calendar are ignored.
    */
-  const applyCellEdits = (edits: CellEdit[], debounceKey: string) => {
+  const applyCellEdits = (
+    edits: CellEdit[],
+    debounceKey: string,
+    opts?: { coalesce?: string; skipHistory?: boolean }
+  ) => {
     const knownYears = new Set([activeYear, ...(profile?.years ?? [])]);
     const usable = edits.filter((e) => knownYears.has(e.year));
     if (usable.length === 0) return;
+
+    if (!opts?.skipHistory) {
+      // Remember what each cell held so the change can be undone
+      const undo: CellEdit[] = usable
+        .filter((e) => yearsCache[e.year] || e.year === activeYear)
+        .map((e) => ({
+          ...e,
+          cell: normalizeCell(
+            yearsCache[e.year]?.months?.[String(e.monthIndex)]?.cells?.[e.key]
+          ),
+        }));
+      const changed = undo.some(
+        (u, i) => JSON.stringify(u.cell) !== JSON.stringify(normalizeCell(usable[i]?.cell))
+      );
+      if (undo.length === usable.length && changed) {
+        const stack = undoStackRef.current;
+        const top = stack[stack.length - 1];
+        const now = Date.now();
+        if (opts?.coalesce && top && top.coalesce === opts.coalesce && now - top.time < 1200) {
+          top.redo = usable; // keep typing in one cell as a single undo step
+          top.time = now;
+        } else {
+          stack.push({
+            undo,
+            redo: usable,
+            view: { year: activeYear, sheet: activeSheet },
+            coalesce: opts?.coalesce,
+            time: now,
+          });
+          if (stack.length > 200) stack.shift();
+        }
+        redoStackRef.current = [];
+      }
+    }
 
     setYearsCache((prev) => {
       const next = { ...prev };
@@ -367,21 +419,31 @@ export function CalendarWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeYear, profile, firebaseUser]);
 
-  const handleUpdateCell = (
+  /** Edits for one slot: the owning month's cell, plus clearing any stale white-cell copy */
+  const buildSlotEdits = (
     monthIndex: number,
     slotKey: string,
-    cell: CellData
-  ) => {
+    cell: CellData | null
+  ): CellEdit[] => {
     const owner = resolveSlotOwner(activeYear, monthIndex, slotKey);
     const edits: CellEdit[] = [{ ...owner, cell: normalizeCell(cell) }];
-    // Drop any stale copy stored under the white-cell key itself
     if (slotKey !== owner.key) {
       edits.push({ year: activeYear, monthIndex, key: slotKey, cell: null });
     }
-    // Keep the colour even for an empty cell so the toolbar reflects the choice
-    if (!edits[0].cell && cell.color === "red") edits[0].cell = { text: "", color: "red" };
+    return edits;
+  };
 
-    applyCellEdits(edits, `${owner.monthIndex}:${owner.key}`);
+  const handleUpdateCell = (
+    monthIndex: number,
+    slotKey: string,
+    cell: CellData,
+    isTyping = false
+  ) => {
+    const edits = buildSlotEdits(monthIndex, slotKey, cell);
+    const o = edits[0];
+    applyCellEdits(edits, `${o.monthIndex}:${o.key}`, {
+      coalesce: isTyping ? `type:${o.year}:${o.monthIndex}:${o.key}` : undefined,
+    });
 
     if (
       selectedCell &&
@@ -394,6 +456,59 @@ export function CalendarWorkspace() {
       });
     }
   };
+
+  const handleClearCells = (slotKeys: string[]) => {
+    if (activeSheet === "year") return;
+    const month = activeSheet;
+    applyCellEdits(
+      slotKeys.flatMap((k) => buildSlotEdits(month, k, null)),
+      `clear:${Date.now()}`
+    );
+  };
+
+  const runHistory = (dir: "undo" | "redo") => {
+    const from = dir === "undo" ? undoStackRef : redoStackRef;
+    const to = dir === "undo" ? redoStackRef : undoStackRef;
+    const entry = from.current.pop();
+    if (!entry) return;
+    applyCellEdits(dir === "undo" ? entry.undo : entry.redo, `${dir}:${Date.now()}`, {
+      skipHistory: true,
+    });
+    to.current.push(entry);
+    // Like a spreadsheet, jump to where the change happened
+    if (entry.view.year !== activeYear && yearsCache[entry.view.year]) {
+      setActiveYear(entry.view.year);
+    }
+    setActiveSheet(entry.view.sheet);
+    setSelectedCell(null);
+    showToast(dir === "undo" ? "Undo" : "Redo");
+  };
+
+  const historyHandlersRef = useRef({ undo: () => {}, redo: () => {} });
+  useEffect(() => {
+    historyHandlersRef.current = {
+      undo: () => runHistory("undo"),
+      redo: () => runHistory("redo"),
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      // Real single-line inputs (notes, labels, modal) keep their own undo
+      if (t && (t.tagName === "INPUT" || t.tagName === "SELECT")) return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        historyHandlersRef.current.undo();
+      } else if ((k === "z" && e.shiftKey) || k === "y") {
+        e.preventDefault();
+        historyHandlersRef.current.redo();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   const handleToggleSelectedColor = (color: TextColor) => {
     if (!selectedCell) return;
@@ -787,8 +902,9 @@ export function CalendarWorkspace() {
             selectedCell={selectedCell}
             onSelectCell={setSelectedCell}
             onUpdateCell={(slotKey, cell) =>
-              handleUpdateCell(activeSheet, slotKey, cell)
+              handleUpdateCell(activeSheet, slotKey, cell, true)
             }
+            onClearCells={handleClearCells}
             onUpdateOverflowLabel={(slotKey, label) =>
               handleUpdateOverflowLabel(activeSheet, slotKey, label)
             }
