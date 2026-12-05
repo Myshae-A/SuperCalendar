@@ -133,6 +133,7 @@ export function MonthView({
     onCopyRange,
     onPasteRange,
     onClearCells,
+    onSelectCell,
   });
   useEffect(() => {
     latest.current = {
@@ -143,6 +144,7 @@ export function MonthView({
       onCopyRange,
       onPasteRange,
       onClearCells,
+      onSelectCell,
     };
   });
 
@@ -230,6 +232,11 @@ export function MonthView({
       if (target?.closest?.("[data-cell-popup]")) return;
       setRange(null);
       setPopup(null);
+      // Clicking off any day cell (margins, blank areas) also drops the single-cell selection.
+      // The header is excluded: its text-color buttons act on the selected cell.
+      if (!target?.closest?.("[data-cell-box], header, footer")) {
+        latest.current.onSelectCell(null);
+      }
 
       // Pressing on empty space (not a cell or control) starts a rubber-band selection
       if (e.button !== 0 || !target?.closest) return;
